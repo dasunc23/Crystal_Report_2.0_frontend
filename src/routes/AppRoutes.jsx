@@ -10,8 +10,10 @@ import ProjectDetails from "../pages/ProjectDetails";
 import TemplateEditor from "../pages/TemplateEditor";
 import ExcelUploadPage from "../pages/ExcelUploadPage";
 import BulkGenerationPage from "../pages/BulkGenerationPage";
+import FeatureManagementPage from "../pages/FeatureManagementPage";
+import { FeatureGate } from "../features/FeatureFlagsContext";
 
-export default function AppRoutes() {
+export default function AppRoutes({ user }) {
     const navigate = useNavigate();
 
     const handleOpenProject = (projectId) => {
@@ -48,23 +50,48 @@ export default function AppRoutes() {
             {/* Template editor page */}
             <Route
                 path="/projects/:projectId/templates/:templateId/editor"
-                element={<TemplateEditor />}
+                element={
+                    <FeatureGate
+                        feature="template_editor"
+                        featureName="Template editing"
+                    >
+                        <TemplateEditor />
+                    </FeatureGate>
+                }
+            />
+
+            <Route
+                path="/projects/:projectId/excel-upload"
+                element={
+                    <FeatureGate
+                        feature="excel_import"
+                        featureName="Excel import"
+                    >
+                        <ExcelUploadPage />
+                    </FeatureGate>
+                }
+            />
+
+            <Route
+                path="/projects/:projectId/bulk-generation"
+                element={<BulkGenerationPage />}
+            />
+
+            <Route
+                path="/admin/features"
+                element={
+                    user?.is_feature_admin ? (
+                        <FeatureManagementPage />
+                    ) : (
+                        <Navigate to="/" replace />
+                    )
+                }
             />
 
             {/* Redirect unknown URLs to the projects page */}
             <Route
                 path="*"
                 element={<Navigate to="/" replace />}
-            />
-
-            <Route
-                path="/projects/:projectId/excel-upload"
-                element={<ExcelUploadPage />}
-            />
-
-            <Route
-                path="/projects/:projectId/bulk-generation"
-                element={<BulkGenerationPage />}
             />
         </Routes>
     );
