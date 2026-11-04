@@ -10,10 +10,12 @@ import {
     updateTemplate,
     deleteTemplate,
 } from "../api/templateApi";
+import { useFeatureFlags } from "../features/FeatureFlagsContext";
 
 export default function ProjectDetails() {
     const { projectId } = useParams();
     const navigate = useNavigate();
+    const { features } = useFeatureFlags();
 
     const [project, setProject] = useState(null);
     const [templates, setTemplates] = useState([]);
@@ -525,22 +527,24 @@ export default function ProjectDetails() {
                         </p>
                     </div>
 
-                    <button
-                        type="button"
-                        onClick={() => {
-                            setShowCreateTemplate(
-                                (previous) => !previous
-                            );
+                    {features.template_editor && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setShowCreateTemplate(
+                                    (previous) => !previous
+                                );
 
-                            setError("");
-                            setSuccess("");
-                        }}
-                        className="rounded-lg bg-[#1688bd] px-5 py-3 font-semibold text-white transition hover:bg-[#07345d]"
-                    >
-                        {showCreateTemplate
-                            ? "Close Form"
-                            : "+ New Template"}
-                    </button>
+                                setError("");
+                                setSuccess("");
+                            }}
+                            className="rounded-lg bg-[#1688bd] px-5 py-3 font-semibold text-white transition hover:bg-[#07345d]"
+                        >
+                            {showCreateTemplate
+                                ? "Close Form"
+                                : "+ New Template"}
+                        </button>
+                    )}
                 </div>
 
                 {/* Alerts */}
@@ -580,7 +584,7 @@ export default function ProjectDetails() {
                 </div>
 
                 {/* Create template form */}
-                {showCreateTemplate && (
+                {showCreateTemplate && features.template_editor && (
                     <form
                         onSubmit={handleCreateTemplate}
                         className="rounded-xl border border-[#d8e8f0] bg-white p-6 shadow-sm"
@@ -757,45 +761,47 @@ export default function ProjectDetails() {
                                             </p>
                                         </div>
 
-                                        <div className="flex shrink-0 items-center gap-1">
-                                            <button
-                                                type="button"
-                                                onClick={() =>
-                                                    openEditTemplateModal(
+                                        {features.template_editor && (
+                                            <div className="flex shrink-0 items-center gap-1">
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        openEditTemplateModal(
+                                                            template
+                                                        )
+                                                    }
+                                                    disabled={
+                                                        templateActionLoading
+                                                    }
+                                                    title="Edit template"
+                                                    aria-label={`Edit ${getTemplateName(
                                                         template
-                                                    )
-                                                }
-                                                disabled={
-                                                    templateActionLoading
-                                                }
-                                                title="Edit template"
-                                                aria-label={`Edit ${getTemplateName(
-                                                    template
-                                                )}`}
-                                                className="rounded-lg p-2 text-[#1688bd] transition hover:bg-[#eaf7fc] disabled:cursor-not-allowed disabled:opacity-50"
-                                            >
-                                                <Edit size={18} />
-                                            </button>
+                                                    )}`}
+                                                    className="rounded-lg p-2 text-[#1688bd] transition hover:bg-[#eaf7fc] disabled:cursor-not-allowed disabled:opacity-50"
+                                                >
+                                                    <Edit size={18} />
+                                                </button>
 
-                                            <button
-                                                type="button"
-                                                onClick={() =>
-                                                    handleDeleteTemplate(
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        handleDeleteTemplate(
+                                                            template
+                                                        )
+                                                    }
+                                                    disabled={
+                                                        templateActionLoading
+                                                    }
+                                                    title="Delete template"
+                                                    aria-label={`Delete ${getTemplateName(
                                                         template
-                                                    )
-                                                }
-                                                disabled={
-                                                    templateActionLoading
-                                                }
-                                                title="Delete template"
-                                                aria-label={`Delete ${getTemplateName(
-                                                    template
-                                                )}`}
-                                                className="rounded-lg p-2 text-red-600 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
-                                            >
-                                                <Trash2 size={18} />
-                                            </button>
-                                        </div>
+                                                    )}`}
+                                                    className="rounded-lg p-2 text-red-600 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                                >
+                                                    <Trash2 size={18} />
+                                                </button>
+                                            </div>
+                                        )}
                                     </div>
 
                                     {/* Template dimensions */}
@@ -842,17 +848,19 @@ export default function ProjectDetails() {
                                         )}
                                     </div>
                                     {/* Open editor button */}
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            navigate(
-                                                `/projects/${projectId}/templates/${template.id}/editor`
-                                            );
-                                        }}
-                                        className="mt-5 w-full rounded-lg border border-[#1688bd] px-4 py-2.5 text-sm font-semibold text-[#1688bd] transition hover:bg-[#1688bd] hover:text-white"
-                                    >
-                                        Open Editor
-                                    </button>
+                                    {features.template_editor && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                navigate(
+                                                    `/projects/${projectId}/templates/${template.id}/editor`
+                                                );
+                                            }}
+                                            className="mt-5 w-full rounded-lg border border-[#1688bd] px-4 py-2.5 text-sm font-semibold text-[#1688bd] transition hover:bg-[#1688bd] hover:text-white"
+                                        >
+                                            Open Editor
+                                        </button>
+                                    )}
                                 </article>
                             ))}
                         </div>
@@ -861,7 +869,7 @@ export default function ProjectDetails() {
             </div>
 
             {/* Edit template modal */}
-            {editingTemplate && (
+            {editingTemplate && features.template_editor && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 py-6">
                     <form
                         onSubmit={handleUpdateTemplate}
