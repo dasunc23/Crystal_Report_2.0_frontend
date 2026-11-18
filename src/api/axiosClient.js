@@ -15,13 +15,6 @@ axiosClient.interceptors.request.use(
             config.headers.Authorization = `Bearer ${token}`;
         }
 
-        /*
-         * Important:
-         * Do not use application/json when sending FormData.
-         * The browser/Axios will automatically set:
-         *
-         * multipart/form-data; boundary=...
-         */
         if (config.data instanceof FormData) {
             delete config.headers["Content-Type"];
         } else {
