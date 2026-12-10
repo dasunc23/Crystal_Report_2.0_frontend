@@ -1795,12 +1795,22 @@ export default function TemplateEditor() {
                                             Student Photo
                                         </div>
                                     ) : element.type === "barcode" ? (
-                                        <div className="flex h-full items-center justify-center text-xs font-mono text-slate-700">
-                                            ||| || |||| |||
+                                        <div className="flex h-full w-full items-center justify-center gap-1 font-mono text-slate-700">
+                                            <span className="-rotate-90 whitespace-nowrap text-[0.45em]">
+                                                0001
+                                            </span>
+                                            <div className="flex min-w-0 flex-col items-center justify-center leading-none">
+                                                <span className="text-[0.65em]">
+                                                    ||| || |||| |||
+                                                </span>
+                                                <span className="mt-0.5 whitespace-nowrap text-[0.4em] tracking-[0.08em]">
+                                                    00000001
+                                                </span>
+                                            </div>
                                         </div>
                                     ) : element.type === "student_id" ? (
-                                        <div className="grid h-full w-full grid-cols-9 gap-0">
-                                            {Array.from({ length: 9 }).map((_, index) => (
+                                        <div className="grid h-full w-full grid-cols-8 gap-0">
+                                            {Array.from({ length: 8 }).map((_, index) => (
                                                 <div
                                                     key={index}
                                                     className="flex items-center justify-center border border-slate-400 text-[0.65em]"

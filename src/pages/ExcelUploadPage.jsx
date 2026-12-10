@@ -102,10 +102,76 @@ function normalizePreview(response) {
             ? Object.keys(rows[0])
             : []);
 
+    const previewRows = Array.isArray(rows) ? rows : [];
+    const previewColumns = Array.isArray(columns) ? [...columns] : [];
+    const barcodeColumn = findColumn(previewColumns, "barcode");
+
+    if (!barcodeColumn) {
+        const rowBarcodeColumn = previewRows
+            .filter((row) => row && typeof row === "object")
+            .flatMap((row) => Object.keys(row))
+            .find((column) => normalizeFieldName(column) === "barcode");
+
+        if (rowBarcodeColumn) {
+            previewColumns.push(rowBarcodeColumn);
+        }
+    }
+
+    const orderNumberColumn = previewRows
+        .filter((row) => row && typeof row === "object")
+        .flatMap((row) => Object.keys(row))
+        .find((column) => normalizeFieldName(column) === "order_number");
+
+    if (
+        orderNumberColumn &&
+        !findColumn(previewColumns, "order_number")
+    ) {
+        previewColumns.push(orderNumberColumn);
+    }
+
     return {
-        columns: Array.isArray(columns) ? columns : [],
-        rows: Array.isArray(rows) ? rows : [],
+        columns: previewColumns,
+        rows: previewRows,
     };
+}
+
+function normalizeFieldName(value) {
+    return String(value ?? "")
+        .trim()
+        .toLowerCase()
+        .replace(/[\s-]+/g, "_");
+}
+
+function findColumn(columns, fieldName) {
+    return columns.find(
+        (column) => normalizeFieldName(column) === fieldName
+    );
+}
+
+function getPreviewCellValue(row, column) {
+    if (!row || typeof row !== "object") {
+        return "";
+    }
+
+    const rowKey = Object.keys(row).find(
+        (key) => normalizeFieldName(key) === normalizeFieldName(column)
+    );
+
+    if (rowKey !== undefined) {
+        return row[rowKey] ?? "";
+    }
+
+    if (normalizeFieldName(column) === "student_id") {
+        const barcodeKey = Object.keys(row).find(
+            (key) => normalizeFieldName(key) === "barcode"
+        );
+
+        if (barcodeKey !== undefined) {
+            return row[barcodeKey] ?? "";
+        }
+    }
+
+    return "";
 }
 
 function getElementLabel(element) {
@@ -118,6 +184,10 @@ function getElementLabel(element) {
     if (type === "manufacture_date") return "Manufacture Date";
 
     return element?.name || element?.field_name || element?.text || type || "Element";
+}
+
+function getElementId(element) {
+    return element?.id ?? element?.element_id ?? getElementLabel(element);
 }
 
 function getElementField(element) {
@@ -305,14 +375,37 @@ export default function ExcelUploadPage() {
         setSelectedFile(file);
         setColumns([]);
         setPreviewRows([]);
+        setMappings({});
         setImportResult(null);
     }
 
     function handleMappingChange(elementId, column) {
-        setMappings((previous) => ({
-            ...previous,
-            [elementId]: column,
-        }));
+        const selectedElement = dynamicElements.find(
+            (element) => String(getElementId(element)) === String(elementId)
+        );
+
+        setMappings((previous) => {
+            const next = {
+                ...previous,
+                [elementId]: column,
+            };
+
+            if (
+                (selectedElement?.type || selectedElement?.element_type) ===
+                    "barcode" &&
+                column
+            ) {
+                dynamicElements.forEach((element) => {
+                    if (
+                        (element.type || element.element_type) === "student_id"
+                    ) {
+                        next[getElementId(element)] = column;
+                    }
+                });
+            }
+
+            return next;
+        });
     }
 
     async function handlePreview() {
@@ -336,9 +429,38 @@ export default function ExcelUploadPage() {
             );
 
             const preview = normalizePreview(response);
+            const barcodeColumn = findColumn(preview.columns, "barcode");
+            const studentIdColumn = findColumn(preview.columns, "student_id");
 
             setColumns(preview.columns);
             setPreviewRows(preview.rows);
+
+            setMappings((previous) => {
+                const next = { ...previous };
+
+                dynamicElements.forEach((element) => {
+                    const type = element.type || element.element_type;
+                    const sourceColumn =
+                        type === "barcode"
+                            ? barcodeColumn
+                            : type === "student_id"
+                              ? studentIdColumn || barcodeColumn
+                              : null;
+
+                    if (!sourceColumn) {
+                        return;
+                    }
+
+                    const id = getElementId(element);
+
+                    if (!preview.columns.includes(next[id])) {
+                        next[id] = sourceColumn;
+                    }
+                });
+
+                return next;
+            });
+
             setSuccessMessage("Excel preview loaded successfully.");
         } catch (error) {
             setErrorMessage(
@@ -581,6 +703,22 @@ export default function ExcelUploadPage() {
                             <div className="mt-5 flex flex-wrap gap-3">
                                 <button
                                     type="button"
+                                    onClick={handlePreview}
+                                    disabled={!selectedFile || processing}
+                                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#1688bd] bg-white px-5 py-3 text-sm font-semibold text-[#1688bd] transition hover:bg-[#eaf7fc] focus:outline-none focus:ring-2 focus:ring-[#1688bd]/30 disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                    {processing ? (
+                                        <RefreshCw
+                                            size={18}
+                                            className="animate-spin"
+                                        />
+                                    ) : (
+                                        <Eye size={18} />
+                                    )}
+                                    Preview Excel
+                                </button>
+                                <button
+                                    type="button"
                                     onClick={handleImport}
                                     disabled={
                                         !selectedFile ||
@@ -661,9 +799,10 @@ export default function ExcelUploadPage() {
                                                                     className="whitespace-nowrap px-4 py-3 text-slate-600"
                                                                 >
                                                                     {String(
-                                                                        row?.[
+                                                                        getPreviewCellValue(
+                                                                            row,
                                                                             column
-                                                                        ] ?? ""
+                                                                        )
                                                                     )}
                                                                 </td>
                                                             )
@@ -683,6 +822,11 @@ export default function ExcelUploadPage() {
                             <h2 className="mb-2 text-lg font-bold text-[#07345d]">
                                 Column Mapping
                             </h2>
+                            <p className="mb-4 text-sm text-slate-500">
+                                Selecting a Barcode column also maps it to
+                                Student ID. Older files can keep a separate
+                                Student ID column.
+                            </p>
 
                             {loadingElements ? (
                                 <div className="flex items-center gap-2 text-sm text-slate-500">
@@ -700,10 +844,7 @@ export default function ExcelUploadPage() {
                             ) : (
                                 <div className="space-y-4">
                                     {dynamicElements.map((element) => {
-                                        const id =
-                                            element.id ??
-                                            element.element_id ??
-                                            getElementLabel(element);
+                                        const id = getElementId(element);
 
                                         return (
                                             <div key={id}>
