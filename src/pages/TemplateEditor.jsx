@@ -18,6 +18,7 @@ import {
 
 import {
     getTemplateConfiguration,
+    createTemplateElement,
     updateTemplateConfiguration,
     getTemplateDesignPreview,
     uploadTemplateDesign,
@@ -47,13 +48,17 @@ const DEFAULT_FORM = {
 
 const ELEMENT_DEFAULTS = {
     photo: {
-        width_mm: 25,
+        x_mm: 63,
+        y_mm: 3,
+        width_mm: 24,
         height_mm: 30,
         text: "",
         show_background: true,
     },
     barcode: {
-        width_mm: 40,
+        x_mm: 2,
+        y_mm: 40,
+        width_mm: 44,
         height_mm: 15,
         text: "",
         show_background: true,
@@ -73,7 +78,9 @@ const ELEMENT_DEFAULTS = {
         name_mapping: "first_last",
     },
     student_id: {
-        width_mm: 39,
+        x_mm: 49,
+        y_mm: 46.5,
+        width_mm: 35,
         height_mm: 5,
         text: "Student ID",
         font_size: 8,
@@ -81,6 +88,10 @@ const ELEMENT_DEFAULTS = {
         background_color: "#ffffff",
         opacity: 1,
         show_background: true,
+        border_width_mm: 0.2,
+        border_radius_mm: 1,
+        text_alignment: "center",
+        font_weight: "bold",
     },
     // NIC is stored in the student record JSON `data` field.
     // The editor uses the normalized Excel heading `nic` as its source.
@@ -114,6 +125,8 @@ const ELEMENT_DEFAULTS = {
     },
 };
 
+const STUDENT_ID_PREVIEW_VALUE = "00000001";
+
 function getResponseData(response) {
     if (!response) {
         return null;
@@ -146,6 +159,39 @@ function getElementList(response) {
     }
 
     return [];
+}
+
+function getCreatedElement(response) {
+    const data = getResponseData(response);
+    const element =
+        data?.element ||
+        data?.template_element ||
+        (Array.isArray(data) ? data[0] : data);
+
+    if (!element || typeof element !== "object") {
+        throw new Error("The server did not return the created template element.");
+    }
+
+    const position = element.position || {};
+    const size = element.size || {};
+    const geometry = [
+        element.x_mm ?? position.x_mm ?? position.x ?? element.x,
+        element.y_mm ?? position.y_mm ?? position.y ?? element.y,
+        element.width_mm ?? size.width_mm ?? size.width ?? element.width,
+        element.height_mm ?? size.height_mm ?? size.height ?? element.height,
+    ];
+
+    if (
+        geometry.some(
+            (value) => value == null || !Number.isFinite(Number(value))
+        )
+    ) {
+        throw new Error(
+            "The server did not return the created element's position and size."
+        );
+    }
+
+    return normalizeElement(element);
 }
 
 function hexToRgba(hex, opacity = 1) {
@@ -256,8 +302,10 @@ function normalizeElement(element) {
             // Use the normalized type here because API responses may use
             // element_type instead of type.
             show_background: type === "manufacture_date" ? false : true,
-            text_alignment: "left",
-            font_weight: "normal",
+            text_alignment:
+                type === "student_id" ? "center" : "left",
+            font_weight:
+                type === "student_id" ? "bold" : "normal",
 
             // Student Name defaults to First Name + Last Name. This is stored
             // in properties so the backend knows how the dynamic value should
@@ -273,6 +321,63 @@ function normalizeElement(element) {
                 ? { opacity: 1, show_background: false }
                 : {}),
         },
+    };
+}
+
+function migrateLegacyStarterElement(element) {
+    if (element.side !== "front") {
+        return element;
+    }
+
+    const legacyGeometry = {
+        barcode: { x_mm: 5, y_mm: 5, width_mm: 40, height_mm: 15 },
+        photo: { x_mm: 5, y_mm: 5, width_mm: 25, height_mm: 30 },
+        student_id: { x_mm: 5, y_mm: 5, width_mm: 39, height_mm: 5 },
+    }[element.type];
+
+    const initialGeometry = {
+        barcode: { x_mm: 2, y_mm: 40, width_mm: 44, height_mm: 15 },
+        photo: { x_mm: 63, y_mm: 3, width_mm: 24, height_mm: 30 },
+        student_id: { x_mm: 49, y_mm: 46.5, width_mm: 35, height_mm: 5 },
+    }[element.type];
+
+    const hasLegacyGeometry =
+        legacyGeometry &&
+        initialGeometry &&
+        Object.entries(legacyGeometry).every(
+            ([field, value]) => element[field] === value
+        );
+    const hasLegacyStudentIdStyle =
+        element.type === "student_id" &&
+        initialGeometry &&
+        Object.entries(initialGeometry).every(
+            ([field, value]) => element[field] === value
+        ) &&
+        element.properties?.text_alignment === "left" &&
+        element.properties?.font_weight === "normal";
+
+    if (!hasLegacyGeometry && !hasLegacyStudentIdStyle) {
+        return element;
+    }
+
+    return {
+        ...element,
+        ...(hasLegacyGeometry ? initialGeometry : {}),
+        ...(element.type === "student_id"
+            ? {
+                  properties: {
+                      ...(element.properties || {}),
+                      border_width_mm:
+                          element.properties?.border_width_mm ??
+                          element.properties?.border_width ??
+                          0.2,
+                      border_radius_mm:
+                          element.properties?.border_radius_mm ?? 1,
+                      text_alignment: "center",
+                      font_weight: "bold",
+                  },
+              }
+            : {}),
     };
 }
 
@@ -350,6 +455,7 @@ export default function TemplateEditor() {
 
     const canvasRef = useRef(null);
     const previewUrlsRef = useRef([]);
+    const initialElementsRequestRef = useRef(new Map());
 
     const [template, setTemplate] = useState(null);
     const [elements, setElements] = useState([]);
@@ -453,8 +559,12 @@ export default function TemplateEditor() {
                 selectedElement.type === "manufacture_date"
                     ? false
                     : selectedElement.properties?.show_background !== false,
-            text_alignment: selectedElement.properties?.text_alignment || "left",
-            font_weight: selectedElement.properties?.font_weight || "normal",
+            text_alignment:
+                selectedElement.properties?.text_alignment ||
+                (selectedElement.type === "student_id" ? "center" : "left"),
+            font_weight:
+                selectedElement.properties?.font_weight ||
+                (selectedElement.type === "student_id" ? "bold" : "normal"),
 
             // Only Student Name uses this mapping. Existing elements simply
             // keep the default value so the form remains controlled.
@@ -500,15 +610,124 @@ export default function TemplateEditor() {
                 data?.project_template ||
                 data;
 
-            const loadedElements = getElementList(response).map(
+            const apiElements = getElementList(response).map(
                 normalizeElement
             );
+            let loadedElements = apiElements.map(
+                migrateLegacyStarterElement
+            );
+            const migratedLegacyLayout = loadedElements.some(
+                (element, index) => element !== apiElements[index]
+            );
+
+            if (!loadedElements.some((element) => element.side === "front")) {
+                const requestKey = `${projectId}:${templateId}`;
+                let creationRequest =
+                    initialElementsRequestRef.current.get(requestKey);
+
+                if (!creationRequest) {
+                    const starterElements = [
+                        {
+                            side: "front",
+                            type: "barcode",
+                            name: "Barcode",
+                            x_mm: 2,
+                            y_mm: 40,
+                            width_mm: 44,
+                            height_mm: 15,
+                            visible: true,
+                            z_index: 1,
+                            properties: {
+                                text: "",
+                                show_background: true,
+                            },
+                        },
+                        {
+                            side: "front",
+                            type: "photo",
+                            name: "Student Photo",
+                            field_name: "photo",
+                            x_mm: 63,
+                            y_mm: 3,
+                            width_mm: 24,
+                            height_mm: 30,
+                            visible: true,
+                            z_index: 2,
+                            mapping: {
+                                source_field: "photo",
+                                is_required: false,
+                            },
+                            properties: {
+                                text: "",
+                                show_background: true,
+                            },
+                        },
+                        {
+                            side: "front",
+                            type: "student_id",
+                            name: "Student ID",
+                            x_mm: 49,
+                            y_mm: 46.5,
+                            width_mm: 35,
+                            height_mm: 5,
+                            visible: true,
+                            z_index: 3,
+                            properties: {
+                                text: "Student ID",
+                                font_size: 8,
+                                text_color: "#111827",
+                                background_color: "#ffffff",
+                                opacity: 1,
+                                show_background: true,
+                                border_width_mm: 0.2,
+                                border_radius_mm: 1,
+                                text_alignment: "center",
+                                font_weight: "bold",
+                            },
+                        },
+                    ];
+
+                    creationRequest = Promise.all(
+                        starterElements.map(async (element) =>
+                            getCreatedElement(
+                                await createTemplateElement(
+                                    templateId,
+                                    element
+                                )
+                            )
+                        )
+                    ).catch((creationError) => {
+                        initialElementsRequestRef.current.delete(requestKey);
+                        throw creationError;
+                    });
+                    initialElementsRequestRef.current.set(
+                        requestKey,
+                        creationRequest
+                    );
+                }
+
+                loadedElements = [
+                    ...loadedElements,
+                    ...(await creationRequest),
+                ];
+            }
 
             setTemplate(loadedTemplate);
             setElements(loadedElements);
 
             if (loadedElements.length > 0) {
-                setSelectedElementId(loadedElements[0].id);
+                const firstActiveSideElement = loadedElements.find(
+                    (element) => element.side === activeSide
+                );
+                setSelectedElementId(
+                    (firstActiveSideElement || loadedElements[0]).id
+                );
+            }
+
+            if (migratedLegacyLayout) {
+                setSuccess(
+                    "Starter box defaults updated locally. Click Save Template to save the changes."
+                );
             }
 
             await Promise.all([
@@ -758,6 +977,12 @@ export default function TemplateEditor() {
             ...DEFAULT_FORM,
             ...elementForm,
             type,
+            x_mm: selectedElementId
+                ? elementForm.x_mm
+                : defaults.x_mm ?? elementForm.x_mm,
+            y_mm: selectedElementId
+                ? elementForm.y_mm
+                : defaults.y_mm ?? elementForm.y_mm,
             width_mm: defaults.width_mm,
             height_mm: defaults.height_mm,
             // Show today's date in the editor, while the save logic still
@@ -772,6 +997,14 @@ export default function TemplateEditor() {
             text_color: defaults.text_color ?? elementForm.text_color ?? "#111827",
             background_color: defaults.background_color ?? elementForm.background_color ?? "#ffffff",
             opacity: defaults.opacity ?? elementForm.opacity ?? 1,
+            text_alignment:
+                type === "student_id"
+                    ? defaults.text_alignment
+                    : elementForm.text_alignment || DEFAULT_FORM.text_alignment,
+            font_weight:
+                type === "student_id"
+                    ? defaults.font_weight
+                    : elementForm.font_weight || DEFAULT_FORM.font_weight,
             show_background:
                 type === "manufacture_date"
                     ? false
@@ -844,6 +1077,12 @@ export default function TemplateEditor() {
                 elementForm.type === "student_name"
                     ? elementForm.name_mapping || "first_last"
                     : undefined,
+            ...(elementForm.type === "student_id"
+                ? {
+                      border_width_mm: defaults.border_width_mm,
+                      border_radius_mm: defaults.border_radius_mm,
+                  }
+                : {}),
         };
 
         // When an element is selected, this button updates that element instead
@@ -1752,6 +1991,13 @@ export default function TemplateEditor() {
                                             100
                                         }%`,
                                         zIndex: element.z_index,
+                                        boxSizing: "border-box",
+                                        ...(element.type === "student_id"
+                                            ? {
+                                                  border: `${Number(element.properties?.border_width_mm ?? element.properties?.border_width ?? 0.2)}mm solid #64748b`,
+                                                  borderRadius: `${Number(element.properties?.border_radius_mm ?? 1)}mm`,
+                                              }
+                                            : {}),
 
                                         // Keep the manufacture-date preview aligned inside
                                         // the exact same saved mm box used by the PDF renderer.
@@ -1810,16 +2056,20 @@ export default function TemplateEditor() {
                                         </div>
                                     ) : element.type === "student_id" ? (
                                         <div className="grid h-full w-full grid-cols-8 gap-0">
-                                            {Array.from({ length: 8 }).map((_, index) => (
+                                            {Array.from(STUDENT_ID_PREVIEW_VALUE).map((character, index) => (
                                                 <div
                                                     key={index}
-                                                    className="flex items-center justify-center border border-slate-400 text-[0.65em]"
+                                                    className="flex items-center justify-center text-[0.65em]"
                                                     style={{
+                                                        borderLeft:
+                                                            index === 0
+                                                                ? "none"
+                                                                : `${Number(element.properties?.border_width_mm ?? element.properties?.border_width ?? 0.2)}mm solid #64748b`,
                                                         backgroundColor: "#ffffff",
                                                         color: element.properties?.text_color || "#111827",
                                                     }}
                                                 >
-                                                    {index + 1}
+                                                    {character}
                                                 </div>
                                             ))}
                                         </div>
