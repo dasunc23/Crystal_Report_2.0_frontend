@@ -19,6 +19,7 @@ import {
 import {
     getTemplateConfiguration,
     createTemplateElement,
+    updateTemplateElement,
     updateTemplateConfiguration,
     getTemplateDesignPreview,
     uploadTemplateDesign,
@@ -49,7 +50,7 @@ const DEFAULT_FORM = {
 const ELEMENT_DEFAULTS = {
     photo: {
         x_mm: 63,
-        y_mm: 3,
+        y_mm: 5.94,
         width_mm: 24,
         height_mm: 30,
         text: "",
@@ -64,6 +65,8 @@ const ELEMENT_DEFAULTS = {
         show_background: true,
     },
     student_name: {
+        x_mm: 49.28,
+        y_mm: 41.57,
         width_mm: 39,
         height_mm: 3,
         // Student Name is dynamic. The actual value comes from the imported
@@ -126,6 +129,8 @@ const ELEMENT_DEFAULTS = {
 };
 
 const STUDENT_ID_PREVIEW_VALUE = "00000001";
+// Back-side layouts support only static content and the E-Class logo.
+const BACK_SIDE_ELEMENT_TYPES = ["eclass_logo", "manufacture_date", "static_text"];
 
 function getResponseData(response) {
     if (!response) {
@@ -233,11 +238,13 @@ function normalizeElement(element) {
 
     return {
         ...element,
-        side: element.side || "front",
+        side: type === "eclass_logo" ? "back" : element.side || "front",
         type,
         name: element.name || "",
         field_name:
-            element.field_name ||
+            (type === "eclass_logo"
+                ? "eclass_logo"
+                : element.field_name) ||
             (type === "photo" || type === "manufacture_date" || type === "nic"
                 ? type
                 : null),
@@ -286,7 +293,9 @@ function normalizeElement(element) {
                   element.properties?.text ||
                   "",
         mapping:
-            mapping ||
+            type === "eclass_logo"
+                ? null
+                : mapping ||
             (type === "photo"
                 ? { source_field: "photo", is_required: false }
                 : type === "manufacture_date"
@@ -301,7 +310,10 @@ function normalizeElement(element) {
             opacity: 1,
             // Use the normalized type here because API responses may use
             // element_type instead of type.
-            show_background: type === "manufacture_date" ? false : true,
+            show_background:
+                type === "manufacture_date" || type === "eclass_logo"
+                    ? false
+                    : true,
             text_alignment:
                 type === "student_id" ? "center" : "left",
             font_weight:
@@ -320,6 +332,7 @@ function normalizeElement(element) {
             ...(type === "manufacture_date"
                 ? { opacity: 1, show_background: false }
                 : {}),
+            ...(type === "eclass_logo" ? { show_background: false } : {}),
         },
     };
 }
@@ -337,14 +350,26 @@ function migrateLegacyStarterElement(element) {
 
     const initialGeometry = {
         barcode: { x_mm: 2, y_mm: 40, width_mm: 44, height_mm: 15 },
-        photo: { x_mm: 63, y_mm: 3, width_mm: 24, height_mm: 30 },
+        photo: { x_mm: 63, y_mm: 5.94, width_mm: 24, height_mm: 30 },
         student_id: { x_mm: 49, y_mm: 46.5, width_mm: 35, height_mm: 5 },
     }[element.type];
+    // Migrate only photos that still match the previous untouched default.
+    const previousPhotoDefault = {
+        x_mm: 63,
+        y_mm: 3,
+        width_mm: 24,
+        height_mm: 30,
+    };
 
     const hasLegacyGeometry =
         legacyGeometry &&
         initialGeometry &&
         Object.entries(legacyGeometry).every(
+            ([field, value]) => element[field] === value
+        );
+    const hasPreviousPhotoDefault =
+        element.type === "photo" &&
+        Object.entries(previousPhotoDefault).every(
             ([field, value]) => element[field] === value
         );
     const hasLegacyStudentIdStyle =
@@ -356,13 +381,19 @@ function migrateLegacyStarterElement(element) {
         element.properties?.text_alignment === "left" &&
         element.properties?.font_weight === "normal";
 
-    if (!hasLegacyGeometry && !hasLegacyStudentIdStyle) {
+    if (
+        !hasLegacyGeometry &&
+        !hasPreviousPhotoDefault &&
+        !hasLegacyStudentIdStyle
+    ) {
         return element;
     }
 
     return {
         ...element,
-        ...(hasLegacyGeometry ? initialGeometry : {}),
+        ...(hasLegacyGeometry || hasPreviousPhotoDefault
+            ? initialGeometry
+            : {}),
         ...(element.type === "student_id"
             ? {
                   properties: {
@@ -406,11 +437,15 @@ function getElementLabel(element) {
         return "NIC";
     }
 
+    if (element.type === "eclass_logo") {
+        return "E-Class Logo";
+    }
+
     return element.text || element.name || "Element";
 }
 
 function getElementIcon(type) {
-    if (type === "photo") {
+    if (type === "photo" || type === "eclass_logo") {
         return <ImageIcon size={16} />;
     }
 
@@ -455,7 +490,6 @@ export default function TemplateEditor() {
 
     const canvasRef = useRef(null);
     const previewUrlsRef = useRef([]);
-    const initialElementsRequestRef = useRef(new Map());
 
     const [template, setTemplate] = useState(null);
     const [elements, setElements] = useState([]);
@@ -503,7 +537,9 @@ export default function TemplateEditor() {
 
     const visibleElements = elements.filter(
         (element) =>
-            element.side === activeSide && element.visible !== false
+            element.side === activeSide &&
+            element.visible !== false &&
+            (element.type !== "eclass_logo" || activeSide === "back")
     );
 
     useEffect(() => {
@@ -610,119 +646,26 @@ export default function TemplateEditor() {
                 data?.project_template ||
                 data;
 
+            // Keep blank templates empty; users add each element explicitly.
             const apiElements = getElementList(response).map(
                 normalizeElement
             );
-            let loadedElements = apiElements.map(
+            const loadedElements = apiElements.map(
                 migrateLegacyStarterElement
             );
             const migratedLegacyLayout = loadedElements.some(
                 (element, index) => element !== apiElements[index]
             );
 
-            if (!loadedElements.some((element) => element.side === "front")) {
-                const requestKey = `${projectId}:${templateId}`;
-                let creationRequest =
-                    initialElementsRequestRef.current.get(requestKey);
-
-                if (!creationRequest) {
-                    const starterElements = [
-                        {
-                            side: "front",
-                            type: "barcode",
-                            name: "Barcode",
-                            x_mm: 2,
-                            y_mm: 40,
-                            width_mm: 44,
-                            height_mm: 15,
-                            visible: true,
-                            z_index: 1,
-                            properties: {
-                                text: "",
-                                show_background: true,
-                            },
-                        },
-                        {
-                            side: "front",
-                            type: "photo",
-                            name: "Student Photo",
-                            field_name: "photo",
-                            x_mm: 63,
-                            y_mm: 3,
-                            width_mm: 24,
-                            height_mm: 30,
-                            visible: true,
-                            z_index: 2,
-                            mapping: {
-                                source_field: "photo",
-                                is_required: false,
-                            },
-                            properties: {
-                                text: "",
-                                show_background: true,
-                            },
-                        },
-                        {
-                            side: "front",
-                            type: "student_id",
-                            name: "Student ID",
-                            x_mm: 49,
-                            y_mm: 46.5,
-                            width_mm: 35,
-                            height_mm: 5,
-                            visible: true,
-                            z_index: 3,
-                            properties: {
-                                text: "Student ID",
-                                font_size: 8,
-                                text_color: "#111827",
-                                background_color: "#ffffff",
-                                opacity: 1,
-                                show_background: true,
-                                border_width_mm: 0.2,
-                                border_radius_mm: 1,
-                                text_alignment: "center",
-                                font_weight: "bold",
-                            },
-                        },
-                    ];
-
-                    creationRequest = Promise.all(
-                        starterElements.map(async (element) =>
-                            getCreatedElement(
-                                await createTemplateElement(
-                                    templateId,
-                                    element
-                                )
-                            )
-                        )
-                    ).catch((creationError) => {
-                        initialElementsRequestRef.current.delete(requestKey);
-                        throw creationError;
-                    });
-                    initialElementsRequestRef.current.set(
-                        requestKey,
-                        creationRequest
-                    );
-                }
-
-                loadedElements = [
-                    ...loadedElements,
-                    ...(await creationRequest),
-                ];
-            }
-
             setTemplate(loadedTemplate);
             setElements(loadedElements);
 
-            if (loadedElements.length > 0) {
-                const firstActiveSideElement = loadedElements.find(
-                    (element) => element.side === activeSide
-                );
-                setSelectedElementId(
-                    (firstActiveSideElement || loadedElements[0]).id
-                );
-            }
+            const firstActiveSideElement = loadedElements.find(
+                (element) => element.side === activeSide
+            );
+            setSelectedElementId(
+                (firstActiveSideElement || loadedElements[0] || {}).id || null
+            );
 
             if (migratedLegacyLayout) {
                 setSuccess(
@@ -888,7 +831,6 @@ export default function TemplateEditor() {
                     "height_mm",
                     "font_size",
                 ];
-
                 if (field === "font_size") {
                     return {
                         ...element,
@@ -970,18 +912,42 @@ export default function TemplateEditor() {
 
     function handleTypeChange(event) {
         const type = event.target.value;
+        if (
+            (activeSide === "back" &&
+                !BACK_SIDE_ELEMENT_TYPES.includes(type)) ||
+            (activeSide === "front" && type === "eclass_logo")
+        ) {
+            return;
+        }
+
+        if (
+            type === "eclass_logo" &&
+            (activeSide !== "back" || selectedElementId)
+        ) {
+            return;
+        }
+
         const defaults =
             ELEMENT_DEFAULTS[type] || ELEMENT_DEFAULTS.static_text;
+        const isNewBackDate =
+            type === "manufacture_date" &&
+            activeSide === "back" &&
+            !selectedElementId;
 
+        // New back-side dates use 32 mm from the right and 9 mm from the bottom.
         const nextForm = {
             ...DEFAULT_FORM,
             ...elementForm,
             type,
             x_mm: selectedElementId
                 ? elementForm.x_mm
+                : isNewBackDate
+                ? Math.max(0, widthMm - 32 - defaults.width_mm)
                 : defaults.x_mm ?? elementForm.x_mm,
             y_mm: selectedElementId
                 ? elementForm.y_mm
+                : isNewBackDate
+                ? Math.max(0, heightMm - 9 - defaults.height_mm)
                 : defaults.y_mm ?? elementForm.y_mm,
             width_mm: defaults.width_mm,
             height_mm: defaults.height_mm,
@@ -1045,6 +1011,52 @@ export default function TemplateEditor() {
 
     function handleAddElement(event) {
         event.preventDefault();
+
+        // Enforce the back-side type restrictions even if the form state is invalid.
+        if (
+            (activeSide === "back" &&
+                !BACK_SIDE_ELEMENT_TYPES.includes(elementForm.type)) ||
+            (activeSide === "front" && elementForm.type === "eclass_logo")
+        ) {
+            setError(
+                activeSide === "back"
+                    ? "The back side supports only E-Class Logo, Manufacture Date, and Static Text."
+                    : "E-Class Logo can only be added to the back side."
+            );
+            setSuccess("");
+            return;
+        }
+
+        if (elementForm.type === "eclass_logo") {
+            if (activeSide !== "back" || selectedElementId) {
+                return;
+            }
+
+            // Keep the new logo local until Save Template is clicked.
+            const stagedLogo = normalizeElement({
+                id: `temporary-${Date.now()}`,
+                name: "E-Class Logo",
+                type: "eclass_logo",
+                side: "back",
+                field_name: "eclass_logo",
+                x_mm: Math.max(0, widthMm - 31),
+                y_mm: Math.max(0, heightMm - 15),
+                width_mm: 26,
+                height_mm: 10,
+                visible: true,
+                z_index: elements.length + 1,
+                mapping: null,
+                properties: { show_background: false },
+            });
+
+            setElements((previous) => [...previous, stagedLogo]);
+            setSelectedElementId(stagedLogo.id);
+            setSuccess(
+                "E-Class Logo added locally. Click Save Template to create it."
+            );
+            setError("");
+            return;
+        }
 
         const defaults =
             ELEMENT_DEFAULTS[elementForm.type] || ELEMENT_DEFAULTS.static_text;
@@ -1447,12 +1459,20 @@ export default function TemplateEditor() {
             setError("");
             setSuccess("");
 
+            // Pending logos use the element endpoint after the configuration is saved.
+            const configurationElements = elements.filter(
+                (element) =>
+                    !(
+                        element.type === "eclass_logo" &&
+                        String(element.id).startsWith("temporary-")
+                    )
+            );
             const payload = {
                 width_mm: widthMm,
                 height_mm: heightMm,
 
                 delete_element_ids: deletedElementIds,
-                elements: elements.map((element) => ({
+                elements: configurationElements.map((element) => ({
                     ...(String(element.id).startsWith("temporary-")
                         ? {}
                         : { id: element.id }),
@@ -1528,7 +1548,7 @@ export default function TemplateEditor() {
                                       false,
                               }
                             : null,
-                })),
+                    })),
             };
 
             const response = await updateTemplateConfiguration(
@@ -1537,11 +1557,77 @@ export default function TemplateEditor() {
                 payload
             );
 
+            const logoElements = elements.filter(
+                (element) => element.type === "eclass_logo"
+            );
+            const savedLogos = await Promise.all(
+                logoElements.map(async (element) => {
+                    const isNewElement = String(element.id).startsWith(
+                        "temporary-"
+                    );
+                    let savedLogo = element;
+                    let elementId = element.id;
+
+                    if (isNewElement) {
+                        savedLogo = getCreatedElement(
+                            await createTemplateElement(templateId, {
+                                side: "back",
+                                type: "eclass_logo",
+                                field_name: "eclass_logo",
+                            })
+                        );
+                        elementId = savedLogo.id;
+
+                        if (!elementId) {
+                            throw new Error(
+                                "The server did not return the created element's ID."
+                            );
+                        }
+                    }
+
+                    const geometry = isNewElement ? element : savedLogo;
+
+                    // Reapply editor geometry because the create endpoint may return a different default position.
+                    await updateTemplateElement(templateId, elementId, {
+                        side: "back",
+                        type: "eclass_logo",
+                        field_name: "eclass_logo",
+                        x_mm: Number(geometry.x_mm),
+                        y_mm: Number(geometry.y_mm),
+                        width_mm: Number(geometry.width_mm),
+                        height_mm: Number(geometry.height_mm),
+                        visible: geometry.visible !== false,
+                        z_index: Number(geometry.z_index || 1),
+                        properties: geometry.properties || {},
+                        mapping: null,
+                    });
+
+                    return normalizeElement({
+                        ...(isNewElement ? savedLogo : element),
+                        ...(isNewElement
+                            ? {
+                                  x_mm: element.x_mm,
+                                  y_mm: element.y_mm,
+                                  width_mm: element.width_mm,
+                                  height_mm: element.height_mm,
+                                  properties: element.properties,
+                              }
+                            : {}),
+                        id: elementId,
+                    });
+                })
+            );
+
             const savedElements = getElementList(response).map(
                 normalizeElement
             );
 
-            setElements(savedElements);
+            setElements([
+                ...savedElements.filter(
+                    (element) => element.type !== "eclass_logo"
+                ),
+                ...savedLogos,
+            ]);
             setDeletedElementIds([]);
 
             setSuccess(
@@ -1839,7 +1925,10 @@ export default function TemplateEditor() {
                         <div className="mb-4 flex gap-2">
                             <button
                                 type="button"
-                                onClick={() => setActiveSide("front")}
+                                onClick={() => {
+                                    setActiveSide("front");
+                                    setSelectedElementId(null);
+                                }}
                                 className={`flex-1 rounded-lg px-3 py-2 text-sm ${
                                     activeSide === "front"
                                         ? "bg-[#1688bd] text-white"
@@ -1851,7 +1940,10 @@ export default function TemplateEditor() {
 
                             <button
                                 type="button"
-                                onClick={() => setActiveSide("back")}
+                                onClick={() => {
+                                    setActiveSide("back");
+                                    setSelectedElementId(null);
+                                }}
                                 className={`flex-1 rounded-lg px-3 py-2 text-sm ${
                                     activeSide === "back"
                                         ? "bg-[#1688bd] text-white"
@@ -1964,7 +2056,7 @@ export default function TemplateEditor() {
                                         )
                                     }
                                     className={`absolute select-none overflow-visible ${
-                                        ["static_text", "student_name", "student_id", "nic", "manufacture_date"].includes(element.type)
+                                        ["static_text", "student_name", "student_id", "nic", "manufacture_date", "eclass_logo"].includes(element.type)
                                             ? ""
                                             : "border border-dashed px-1"
                                     } ${
@@ -2026,17 +2118,26 @@ export default function TemplateEditor() {
                                         fontSize: `${element.properties?.font_size || 12}px`,
                                         color: element.properties?.text_color || "#111827",
                                         backgroundColor:
-                                            element.type === "student_id"
-                                                ? "#ffffff"
-                                                : element.type === "manufacture_date" || element.properties?.show_background === false
+                                            element.type === "eclass_logo" ||
+                                            element.type === "manufacture_date" ||
+                                            element.properties?.show_background === false
                                                 ? "transparent"
+                                                : element.type === "student_id"
+                                                ? "#ffffff"
                                                 : hexToRgba(
                                                       element.properties?.background_color || "#ffffff",
                                                       element.properties?.opacity ?? 1
                                                   ),
                                     }}
                                 >
-                                    {element.type === "photo" ? (
+                                    {element.type === "eclass_logo" ? (
+                                        <img
+                                            src="/eclass_logo.png"
+                                            alt="E-Class Logo"
+                                            draggable="false"
+                                            className="h-full w-full object-contain"
+                                        />
+                                    ) : element.type === "photo" ? (
                                         <div className="flex h-full items-center justify-center text-xs text-slate-500">
                                             Student Photo
                                         </div>
@@ -2153,38 +2254,54 @@ export default function TemplateEditor() {
                                 name="type"
                                 value={elementForm.type}
                                 onChange={handleTypeChange}
+                                disabled={selectedElement?.type === "eclass_logo"}
                                 className="w-full rounded-lg border border-slate-300 px-3 py-2"
                             >
-                                <option value="static_text">
-                                    Static Text
-                                </option>
-
-                                <option value="student_name">
-                                    Student Name
-                                </option>
-
-                                <option value="student_id">
-                                    Student ID
-                                </option>
-
-                                <option value="nic">
-                                    NIC
-                                </option>
-
-                                <option value="manufacture_date">
-                                    Manufacture Date
-                                </option>
-
-                                <option value="photo">
-                                    Student Photo
-                                </option>
-
-                                <option value="barcode">
-                                    Barcode
-                                </option>
+                                {activeSide === "back" ? (
+                                    <>
+                                        <option value="static_text">
+                                            Static Text
+                                        </option>
+                                        <option value="manufacture_date">
+                                            Manufacture Date
+                                        </option>
+                                        {(!selectedElement ||
+                                            selectedElement.type === "eclass_logo") && (
+                                            <option value="eclass_logo">
+                                                E-Class Logo
+                                            </option>
+                                        )}
+                                    </>
+                                ) : (
+                                    <>
+                                        <option value="static_text">
+                                            Static Text
+                                        </option>
+                                        <option value="student_name">
+                                            Student Name
+                                        </option>
+                                        <option value="student_id">
+                                            Student ID
+                                        </option>
+                                        <option value="nic">
+                                            NIC
+                                        </option>
+                                        <option value="manufacture_date">
+                                            Manufacture Date
+                                        </option>
+                                        <option value="photo">
+                                            Student Photo
+                                        </option>
+                                        <option value="barcode">
+                                            Barcode
+                                        </option>
+                                    </>
+                                )}
                             </select>
                         </div>
 
+                        {elementForm.type !== "eclass_logo" && (
+                        <>
                         <div>
                             <label className="mb-1 block text-sm font-medium text-slate-700">
                                 Text
@@ -2230,6 +2347,8 @@ export default function TemplateEditor() {
                                 </div>
                             </div>
                         )}
+                        </>
+                        )}
 
                         <div className="grid grid-cols-2 gap-3">
                             {[
@@ -2256,6 +2375,8 @@ export default function TemplateEditor() {
                             ))}
                         </div>
 
+                        {elementForm.type !== "eclass_logo" && (
+                        <>
                         <div>
                             <label className="mb-1 block text-sm font-medium text-slate-700">
                                 Font Size
@@ -2324,14 +2445,20 @@ export default function TemplateEditor() {
                             <input type="checkbox" name="show_background" checked={elementForm.show_background} onChange={(event) => handleFormChange({ target: { name: "show_background", value: event.target.checked } })} />
                             Show background box
                         </label>
+                        </>
+                        )}
 
-                        <button
-                            type="submit"
-                            className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#1688bd] px-4 py-2 text-white hover:bg-[#11739f]"
-                        >
-                            {selectedElement ? <Save size={18} /> : <Plus size={18} />}
-                            {selectedElement ? "Update Element" : "Add Element"}
-                        </button>
+                        {!(selectedElement?.type === "eclass_logo") && (
+                            <button
+                                type="submit"
+                                className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#1688bd] px-4 py-2 text-white hover:bg-[#11739f]"
+                            >
+                                {selectedElement ? <Save size={18} /> : <Plus size={18} />}
+                                {selectedElement
+                                    ? "Update Element"
+                                    : "Add Element"}
+                            </button>
+                        )}
 
                         {selectedElement && (
                             <button
