@@ -14,6 +14,8 @@ import {
     Upload,
     FileSpreadsheet,
     RefreshCw,
+    Lock,
+    Unlock,
 } from "lucide-react";
 
 import {
@@ -49,8 +51,8 @@ const DEFAULT_FORM = {
 
 const ELEMENT_DEFAULTS = {
     photo: {
-        x_mm: 63,
-        y_mm: 5.94,
+        x_mm: 60,
+        y_mm: 6.22,
         width_mm: 24,
         height_mm: 30,
         text: "",
@@ -65,9 +67,9 @@ const ELEMENT_DEFAULTS = {
         show_background: true,
     },
     student_name: {
-        x_mm: 49.28,
-        y_mm: 41.57,
-        width_mm: 39,
+        x_mm: 49,
+        y_mm: 41,
+        width_mm: 35,
         height_mm: 3,
         // Student Name is dynamic. The actual value comes from the imported
         // student record and is never stored as literal template text.
@@ -82,7 +84,7 @@ const ELEMENT_DEFAULTS = {
     },
     student_id: {
         x_mm: 49,
-        y_mm: 46.5,
+        y_mm: 46,
         width_mm: 35,
         height_mm: 5,
         text: "Student ID",
@@ -111,6 +113,8 @@ const ELEMENT_DEFAULTS = {
     // Dynamic field: the backend supplies the current date when rendering.
     // The editor stores the placeholder only; it never takes the date from Excel.
     manufacture_date: {
+        x_mm: 50,
+        y_mm: 44,
         width_mm: 13,
         height_mm: 3,
         text: "{{manufacture_date}}",
@@ -328,6 +332,7 @@ function normalizeElement(element) {
                     : undefined,
 
             ...(element.properties || {}),
+            locked: element.properties?.locked !== false,
 
             ...(type === "manufacture_date"
                 ? { opacity: 1, show_background: false }
@@ -351,8 +356,14 @@ function migrateLegacyStarterElement(element) {
     const initialGeometry = {
         barcode: { x_mm: 2, y_mm: 40, width_mm: 44, height_mm: 15 },
         photo: { x_mm: 63, y_mm: 5.94, width_mm: 24, height_mm: 30 },
-        student_id: { x_mm: 49, y_mm: 46.5, width_mm: 35, height_mm: 5 },
+        student_id: { x_mm: 49, y_mm: 46, width_mm: 35, height_mm: 5 },
     }[element.type];
+    const previousStudentIdDefault = {
+        x_mm: 49,
+        y_mm: 46.5,
+        width_mm: 35,
+        height_mm: 5,
+    };
     // Migrate only photos that still match the previous untouched default.
     const previousPhotoDefault = {
         x_mm: 63,
@@ -372,10 +383,15 @@ function migrateLegacyStarterElement(element) {
         Object.entries(previousPhotoDefault).every(
             ([field, value]) => element[field] === value
         );
+    const hasPreviousStudentIdDefault =
+        element.type === "student_id" &&
+        Object.entries(previousStudentIdDefault).every(
+            ([field, value]) => element[field] === value
+        );
     const hasLegacyStudentIdStyle =
         element.type === "student_id" &&
-        initialGeometry &&
-        Object.entries(initialGeometry).every(
+        previousStudentIdDefault &&
+        Object.entries(previousStudentIdDefault).every(
             ([field, value]) => element[field] === value
         ) &&
         element.properties?.text_alignment === "left" &&
@@ -384,6 +400,7 @@ function migrateLegacyStarterElement(element) {
     if (
         !hasLegacyGeometry &&
         !hasPreviousPhotoDefault &&
+        !hasPreviousStudentIdDefault &&
         !hasLegacyStudentIdStyle
     ) {
         return element;
@@ -391,7 +408,9 @@ function migrateLegacyStarterElement(element) {
 
     return {
         ...element,
-        ...(hasLegacyGeometry || hasPreviousPhotoDefault
+        ...(hasLegacyGeometry ||
+        hasPreviousPhotoDefault ||
+        hasPreviousStudentIdDefault
             ? initialGeometry
             : {}),
         ...(element.type === "student_id"
@@ -929,25 +948,20 @@ export default function TemplateEditor() {
 
         const defaults =
             ELEMENT_DEFAULTS[type] || ELEMENT_DEFAULTS.static_text;
-        const isNewBackDate =
-            type === "manufacture_date" &&
-            activeSide === "back" &&
-            !selectedElementId;
-
-        // New back-side dates use 32 mm from the right and 9 mm from the bottom.
+        const isNewStudentId = type === "student_id" && !selectedElementId;
         const nextForm = {
             ...DEFAULT_FORM,
             ...elementForm,
             type,
             x_mm: selectedElementId
                 ? elementForm.x_mm
-                : isNewBackDate
-                ? Math.max(0, widthMm - 32 - defaults.width_mm)
+                : isNewStudentId
+                ? Math.max(0, widthMm - 8 - defaults.width_mm)
                 : defaults.x_mm ?? elementForm.x_mm,
             y_mm: selectedElementId
                 ? elementForm.y_mm
-                : isNewBackDate
-                ? Math.max(0, heightMm - 9 - defaults.height_mm)
+                : isNewStudentId
+                ? Math.max(0, heightMm - 6 - defaults.height_mm)
                 : defaults.y_mm ?? elementForm.y_mm,
             width_mm: defaults.width_mm,
             height_mm: defaults.height_mm,
@@ -1039,10 +1053,10 @@ export default function TemplateEditor() {
                 type: "eclass_logo",
                 side: "back",
                 field_name: "eclass_logo",
-                x_mm: Math.max(0, widthMm - 31),
-                y_mm: Math.max(0, heightMm - 15),
+                x_mm: 60,
+                y_mm: 37,
                 width_mm: 26,
-                height_mm: 10,
+                height_mm: 12,
                 visible: true,
                 z_index: elements.length + 1,
                 mapping: null,
@@ -1248,6 +1262,29 @@ export default function TemplateEditor() {
         setError("");
     }
 
+    function toggleElementLock(element) {
+        const isLocked = element.properties?.locked === true;
+
+        setSelectedElementId(element.id);
+        setElements((previous) =>
+            previous.map((item) =>
+                String(item.id) === String(element.id)
+                    ? {
+                          ...item,
+                          properties: {
+                              ...(item.properties || {}),
+                              locked: !isLocked,
+                          },
+                      }
+                    : item
+            )
+        );
+        setSuccess(
+            `${getElementLabel(element)} ${isLocked ? "unlocked" : "locked"}. Click Save Template to save the change.`
+        );
+        setError("");
+    }
+
     function getPointerPosition(event) {
         const canvas = canvasRef.current;
 
@@ -1280,6 +1317,10 @@ export default function TemplateEditor() {
         event.preventDefault();
 
         setSelectedElementId(element.id);
+
+        if (element.properties?.locked === true) {
+            return;
+        }
 
         const start = getPointerPosition(event);
 
@@ -1367,6 +1408,10 @@ export default function TemplateEditor() {
         event.preventDefault();
 
         setSelectedElementId(element.id);
+
+        if (element.properties?.locked === true) {
+            return;
+        }
 
         const start = getPointerPosition(event);
 
@@ -1994,6 +2039,26 @@ export default function TemplateEditor() {
                                         <button
                                             type="button"
                                             onClick={() =>
+                                                toggleElementLock(element)
+                                            }
+                                            aria-label={`${element.properties?.locked === true ? "Unlock" : "Lock"} ${getElementLabel(element)}`}
+                                            title={`${element.properties?.locked === true ? "Unlock" : "Lock"} element`}
+                                            className={`rounded p-1 ${
+                                                element.properties?.locked === true
+                                                    ? "text-amber-600 hover:bg-amber-50"
+                                                    : "text-slate-500 hover:bg-slate-100"
+                                            }`}
+                                        >
+                                            {element.properties?.locked === true ? (
+                                                <Lock size={15} />
+                                            ) : (
+                                                <Unlock size={15} />
+                                            )}
+                                        </button>
+
+                                        <button
+                                            type="button"
+                                            onClick={() =>
                                                 handleDeleteElement(
                                                     element.id
                                                 )
@@ -2192,7 +2257,8 @@ export default function TemplateEditor() {
 
                                     {String(
                                         selectedElementId
-                                    ) === String(element.id) && (
+                                    ) === String(element.id) &&
+                                        element.properties?.locked !== true && (
                                         <div
                                             onPointerDown={(event) =>
                                                 handleResizePointerDown(
@@ -2212,11 +2278,15 @@ export default function TemplateEditor() {
                         <div className="mt-4 rounded-lg bg-white p-4">
                             <div className="flex items-center gap-2 text-sm text-slate-600">
                                 <Move size={15} />
-                                Drag the selected element to reposition it.
+                                {selectedElement.properties?.locked === true
+                                    ? "This element is locked."
+                                    : "Drag the selected element to reposition it."}
                             </div>
 
                             <p className="mt-1 text-xs text-slate-500">
-                                Drag the blue corner to resize it.
+                                {selectedElement.properties?.locked === true
+                                    ? "Unlock it to move or resize."
+                                    : "Drag the blue corner to resize it."}
                             </p>
                         </div>
                     )}
@@ -2254,7 +2324,10 @@ export default function TemplateEditor() {
                                 name="type"
                                 value={elementForm.type}
                                 onChange={handleTypeChange}
-                                disabled={selectedElement?.type === "eclass_logo"}
+                                disabled={
+                                    selectedElement?.type === "eclass_logo" ||
+                                    selectedElement?.properties?.locked === true
+                                }
                                 className="w-full rounded-lg border border-slate-300 px-3 py-2"
                             >
                                 {activeSide === "back" ? (
@@ -2369,7 +2442,14 @@ export default function TemplateEditor() {
                                         name={name}
                                         value={elementForm[name]}
                                         onChange={handleFormChange}
-                                        className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                                        disabled={
+                                            selectedElement?.properties?.locked === true
+                                        }
+                                        className={`w-full rounded-lg border border-slate-300 px-3 py-2 ${
+                                            selectedElement?.properties?.locked === true
+                                                ? "cursor-not-allowed bg-slate-100"
+                                                : ""
+                                        }`}
                                     />
                                 </div>
                             ))}
